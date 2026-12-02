@@ -1,0 +1,286 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  MEMBER
+  CONTENT_ADMIN
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  PENDING_EMAIL
+  PENDING_APPROVAL
+  APPROVED
+  SUSPENDED
+}
+
+enum TokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+}
+
+enum VideoCategory {
+  SERMON
+  WORSHIP
+  EVENT
+  TESTIMONY
+  BIBLE_STUDY
+}
+
+enum ScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+}
+
+enum MeetingStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+  CANCELLED
+}
+
+enum MeetingAudience {
+  ALL_MEMBERS
+  ADMINS_ONLY
+  SELECTED_MEMBERS
+}
+
+enum MeetingProvider {
+  JITSI
+  LIVEKIT
+  ZOOM_MEET_FALLBACK
+}
+
+enum AuditSeverity {
+  INFO
+  WARNING
+  ALERT
+}
+
+model User {
+  id                   String     @id @default(cuid())
+  email                String     @unique
+  passwordHash         String
+  name                 String
+  phoneEncrypted       String?
+  role                 Role       @default(MEMBER)
+  status               UserStatus @default(PENDING_EMAIL)
+  emailVerifiedAt      DateTime?
+  approvedAt           DateTime?
+  approvedById         String?
+  twoFactorEnabled     Boolean    @default(false)
+  twoFactorSecretEnc   String?
+  twoFactorBackupCodes String[]   @default([])
+  failedLoginAttempts  Int        @default(0)
+  lockedUntil          DateTime?
+  lastLoginAt          DateTime?
+  lastActivityAt       DateTime?
+  notifyEmail          Boolean    @default(true)
+  notifySms            Boolean    @default(false)
+  notifyWhatsapp       Boolean    @default(false)
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  sessions             Session[]
+  verificationTokens   VerificationToken[]
+  albumsCreated        Album[]             @relation("AlbumCreator")
+  mediaUploaded        MediaItem[]         @relation("MediaUploader")
+  announcements        Announcement[]      @relation("AnnouncementAuthor")
+  meetingsHosted       Meeting[]           @relation("MeetingHost")
+  meetingParticipants  MeetingParticipant[]
+  meetingInvites       MeetingInvite[]
+  auditLogs            AuditLog[]          @relation("AuditActor")
+
+  @@index([status, role])
+  @@index([email])
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  type      TokenType
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  userAgent        String?
+  ipAddress        String?
+  lastActivityAt   DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model RateLimitRecord {
+  id           String    @id @default(cuid())
+  key          String    @unique
+  count        Int       @default(0)
+  windowStart  DateTime  @default(now())
+  blockedUntil DateTime?
+}
+
+model Album {
+  id           String   @id @default(cuid())
+  title        String
+  slug         String   @unique
+  description  String?
+  eventDate    DateTime
+  createdById  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  createdBy User        @relation("AlbumCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  media     MediaItem[]
+
+  @@index([eventDate])
+}
+
+model MediaItem {
+  id             String         @id @default(cuid())
+  type           MediaType
+  title          String
+  description    String?
+  s3Key          String         @unique
+  thumbnailS3Key String?
+  mimeType       String
+  sizeBytes      Int
+  checksumSha256 String
+  albumId        String?
+  category       VideoCategory?
+  durationSeconds Int?
+  scanStatus     ScanStatus     @default(PENDING)
+  uploadedById   String
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  album      Album? @relation(fields: [albumId], references: [id], onDelete: SetNull)
+  uploadedBy User   @relation("MediaUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([type, createdAt])
+  @@index([albumId])
+  @@index([category])
+}
+
+model Announcement {
+  id        String    @id @default(cuid())
+  title     String
+  content   String
+  pinned    Boolean   @default(false)
+  publishAt DateTime  @default(now())
+  expiresAt DateTime?
+  authorId  String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  author User @relation("AnnouncementAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([pinned, publishAt])
+}
+
+model Meeting {
+  id               String          @id @default(cuid())
+  title            String
+  description      String?
+  scheduledAt      DateTime
+  durationMinutes  Int             @default(60)
+  roomId           String          @unique
+  provider         MeetingProvider @default(JITSI)
+  fallbackUrl      String?
+  status           MeetingStatus   @default(SCHEDULED)
+  audience         MeetingAudience @default(ALL_MEMBERS)
+  isLocked         Boolean         @default(false)
+  waitingRoom      Boolean         @default(true)
+  chatEnabled      Boolean         @default(true)
+  recordingEnabled Boolean         @default(false)
+  recordingActive  Boolean         @default(false)
+  reminderSent24h  Boolean         @default(false)
+  reminderSent1h   Boolean         @default(false)
+  hostId           String
+  startedAt        DateTime?
+  endedAt          DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  host         User                 @relation("MeetingHost", fields: [hostId], references: [id], onDelete: Restrict)
+  participants MeetingParticipant[]
+  invites      MeetingInvite[]
+
+  @@index([status, scheduledAt])
+}
+
+model MeetingParticipant {
+  id         String    @id @default(cuid())
+  meetingId  String
+  userId     String
+  isMuted    Boolean   @default(false)
+  isRemoved  Boolean   @default(false)
+  handRaised Boolean   @default(false)
+  joinedAt   DateTime  @default(now())
+  leftAt     DateTime?
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([meetingId, userId])
+  @@index([meetingId])
+}
+
+model MeetingInvite {
+  id        String   @id @default(cuid())
+  meetingId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([meetingId, userId])
+}
+
+model AuditLog {
+  id         String        @id @default(cuid())
+  actorId    String?
+  actorEmail String?
+  actorRole  String?
+  action     String
+  targetType String?
+  targetId   String?
+  details    Json?
+  ipAddress  String?
+  userAgent  String?
+  severity   AuditSeverity @default(INFO)
+  createdAt  DateTime      @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@index([severity, createdAt])
+}
